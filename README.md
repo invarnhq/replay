@@ -78,3 +78,7 @@ The step scripts are in `scripts/`. Their tests run the scripts against a stand-
 ```sh
 node --test test/scripts.test.mjs
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
