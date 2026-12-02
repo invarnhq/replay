@@ -108,11 +108,25 @@ test('plan: nothing to replay -> replay=false, green', () => {
   assert.match(r.stdout, /"Invarn replay" check: Nothing to replay on this pull request \(neutral\)/);
 });
 
-test('plan: refused (exit 2) -> replay=false, green, a warning', () => {
+test('plan: refused (exit 2, an unknown project) -> the step fails with the reason', () => {
   const r = run('plan.sh', { answers: [{ out: planJson({ status: 'refused', reason: 'project_unknown', detail: 'no project acme/login' }), code: 2 }] });
-  assert.equal(r.code, 0);
+  assert.equal(r.code, 1);
   assert.equal(r.outputs, 'replay=false\n');
-  assert.match(r.stdout, /::warning title=Invarn replay::Invarn did not plan a replay for this pull request: project_unknown: no project acme\/login/);
+  assert.match(r.stdout, /::error title=Invarn replay::Invarn refused to plan a replay for this pull request: project_unknown: no project acme\/login/);
+});
+
+test('plan: a token Invarn refuses -> the step fails, the token never printed', () => {
+  const r = run('plan.sh', { answers: [{ out: planJson({ status: 'refused', reason: 'unauthorized', detail: 'the token is not valid' }), code: 2 }] });
+  assert.equal(r.code, 1);
+  assert.match(r.stdout, /unauthorized: the token is not valid/);
+  assert.ok(!r.stdout.includes(TOKEN) && !r.stderr.includes(TOKEN));
+});
+
+test('plan: an answer that cannot be read -> the step fails', () => {
+  const r = run('plan.sh', { answers: [{ out: 'not json\n', code: 0 }] });
+  assert.equal(r.code, 1);
+  assert.equal(r.outputs, 'replay=false\n');
+  assert.match(r.stdout, /::error title=Invarn replay::Invarn's answer could not be read/);
 });
 
 test('plan: a CLI crash (exit 1) fails the step', () => {
@@ -164,11 +178,18 @@ test('build: the app\'s build failed (exit 1) -> the step fails, no apk', () => 
   assert.doesNotMatch(r.outputs, /apk=/);
 });
 
-test('build: refused (exit 2, an iOS project) -> green, no apk', () => {
+test('build: refused (exit 2, a variant that cannot be captured) -> the step fails with the reason, no apk', () => {
+  const r = run('build.sh', { answers: [{ out: 'refused: not_debuggable: release can be published to a store\n', code: 2 }] });
+  assert.equal(r.code, 2);
+  assert.doesNotMatch(r.outputs, /apk=/);
+  assert.match(r.stdout, /::error title=Invarn replay::The app was not built for capture: not_debuggable: release can be published to a store/);
+});
+
+test('build: refused as an iOS project (exit 2, platform) -> green, one plain line, no apk', () => {
   const r = run('build.sh', { answers: [{ out: 'refused: platform: this is an iOS project\n', code: 2 }] });
   assert.equal(r.code, 0);
   assert.doesNotMatch(r.outputs, /apk=/);
-  assert.match(r.stdout, /::warning title=Invarn replay::The app was not built for capture/);
+  assert.match(r.stdout, /This is an iOS project\. This action replays Android apps only, so nothing ran\./);
 });
 
 // --- readPlan, the pure part
@@ -178,9 +199,10 @@ test('readPlan: a line before the JSON is read past', () => {
   assert.equal(out.replay, true);
 });
 
-test('readPlan: no JSON at all -> no replay, a warning', () => {
+test('readPlan: no JSON at all -> no replay, the step fails', () => {
   const out = readPlan('', 0);
   assert.equal(out.replay, false);
+  assert.equal(out.fail, true);
   assert.match(out.lines[0], /could not be read/);
 });
 

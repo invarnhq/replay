@@ -1,6 +1,6 @@
 // Reads the CLI's answer to `invarn capture replay --pull-request --plan-only --json` and decides whether the job
 // builds and replays. Usage: node read-plan.mjs <plan.json> <exit code> <decided file>
-// Prints plain lines for the job's log and writes `replay=true|false` and `ios=true|false` to the decided file.
+// Prints plain lines for the job's log and writes `replay=`, `ios=` and `fail=` (true|false) to the decided file.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
@@ -16,18 +16,19 @@ export function parseAnswer(text) {
 }
 
 /**
- * The CLI's plan answer (`text`, its stdout) and exit code as `{ replay, ios, lines }`. `lines` are printed as they
- * are; a line that starts with `::` is a GitHub annotation.
+ * The CLI's plan answer (`text`, its stdout) and exit code as `{ replay, ios, fail?, lines }` (`fail`: the step
+ * fails). `lines` are printed as they are; a line that starts with `::` is a GitHub annotation.
  */
 export function readPlan(text, code) {
   const plan = parseAnswer(text);
   if (!plan || typeof plan !== 'object') {
-    return { replay: false, ios: false, lines: [`::warning title=Invarn replay::Invarn's answer could not be read (exit code ${code}), so nothing was replayed.`] };
+    return { replay: false, ios: false, fail: true, lines: [`::error title=Invarn replay::Invarn's answer could not be read (exit code ${code}), so nothing was replayed.`] };
   }
   const named = typeof plan.pull_request === 'number' ? `pull request #${plan.pull_request}` : 'this pull request';
   if (code === 2 || plan.status === 'refused') {
     const why = [plan.reason, plan.detail].filter(Boolean).join(': ') || 'no reason given';
-    return { replay: false, ios: false, lines: [`::warning title=Invarn replay::Invarn did not plan a replay for ${named}: ${why}`] };
+    // a setup mistake (an unknown project, a token Invarn refuses): the job fails with Invarn's reason
+    return { replay: false, ios: false, fail: true, lines: [`::error title=Invarn replay::Invarn refused to plan a replay for ${named}: ${why}`] };
   }
   const posted = plan.check_posted === true ? ['"Invarn replay" check: Nothing to replay on this pull request (neutral)'] : [];
   if (plan.replay !== true) {
@@ -65,5 +66,5 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   try { text = readFileSync(file, 'utf8'); } catch { text = ''; }
   const out = readPlan(text, Number(code));
   for (const line of out.lines) console.log(line);
-  writeFileSync(decided, `replay=${out.replay}\nios=${out.ios}\n`);
+  writeFileSync(decided, `replay=${out.replay}\nios=${out.ios}\nfail=${out.fail === true}\n`);
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Asks Invarn what this pull request replays, and sets the step output replay=true|false.
-# Nothing to replay, an iOS project, a pull request without the token, or a plan Invarn refuses: replay=false, and the
-# job stays green. Invarn posts the "Invarn replay" check neutral when nothing runs.
+# Nothing to replay, an all-iOS plan, or a pull request without the token (forks get no secrets): replay=false, and the
+# job stays green; Invarn posts the "Invarn replay" check neutral when nothing runs. A plan Invarn refuses (an unknown
+# project, a token it does not accept) or an answer that cannot be read fails the step with the reason.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=SCRIPTDIR/lib.sh
@@ -31,6 +32,9 @@ fi
 node "$here/read-plan.mjs" "$dir/plan.json" "$code" "$dir/plan.decided"
 replay="$(sed -n 's/^replay=//p' "$dir/plan.decided")"
 set_output replay "${replay:-false}"
+if grep -qx 'fail=true' "$dir/plan.decided"; then
+  exit 1
+fi
 
 # every flow to replay was recorded on iOS: Invarn is asked again for iOS, which posts the check neutral
 if grep -qx 'ios=true' "$dir/plan.decided"; then

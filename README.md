@@ -55,19 +55,29 @@ Replace `acme/login` with your repository's `owner/name`.
 | `replay` | `true` when the pull request had flows to replay on Android. |
 | `result` | `passed`, `failed` or `neutral` when flows were replayed; empty otherwise. |
 
-## When the job is red, and when it is not
+## When the job turns red, and when it stays green
 
-- A flow failed: the job fails, and the **Invarn replay** check lists the flow and the step it failed on.
-- Nothing was judged (for example, the emulator was not ready): the job stays green, and the check is neutral and says
-  why.
-- Nothing to replay: the job stays green, and the check is neutral.
-- Your app's build failed: the job fails.
-- A pull request from a fork gets no secrets, so nothing is replayed and the job stays green with a warning.
+The job turns red when:
+
+- A flow failed. The **Invarn replay** check lists the flow and the step it failed on.
+- Your app's build failed.
+- The setup needs fixing. The job's log says what to fix:
+  - Invarn does not know the project.
+  - Invarn refused the `INVARN_TOKEN`, for example because the token is wrong or cannot reach this project.
+  - The app could not be built for capture, for example because the variant is not debuggable.
+  - Invarn's answer could not be read.
+
+The job stays green when:
+
+- Nothing was judged, for example because the emulator was not ready. The check is neutral and says why.
+- There is nothing to replay. The check is neutral.
+- The pull request's flows were all recorded on iOS. The log says so in one line.
+- The pull request comes from a fork. Forks get no secrets, so nothing is replayed, and a warning says so.
 
 ## Requirements
 
 - Runs on `ubuntu-latest` (the emulator needs KVM and the Android SDK that GitHub's Ubuntu runners carry).
-- Android apps only, for now. For an iOS project it says so in one line and the job stays green.
+- Android apps only, for now. For an iOS project it says so in one line, and the job stays green.
 - The action sets up Node.js 22 and the Java version above for the rest of the job.
 - The token is passed to the Invarn CLI through its environment and is never printed.
 

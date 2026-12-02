@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the app for capture with the Invarn CLI and sets the step output apk (its path), empty when nothing was built.
-# The app's own build failing (exit 1) fails the step. A build the CLI refuses (exit 2: an iOS project, a variant that
-# can be published to a store) replays nothing and leaves the job green, with the CLI's reason in the log.
+# The app's own build failing (exit 1) fails the step, and so does a build the CLI refuses (exit 2, for example a
+# variant that cannot be captured), with the CLI's reason. Only an iOS checkout (refused: platform) stays green.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=SCRIPTDIR/lib.sh
@@ -34,8 +34,8 @@ if [ -n "${INVARN_VARIANT:-}" ]; then args+=(--variant "$INVARN_VARIANT"); fi
 if [ -n "${INVARN_DIR:-}" ]; then args+=(--dir "$INVARN_DIR"); fi
 
 set +e
-invarn "${args[@]}"
-code=$?
+invarn "${args[@]}" | tee "$dir/build.log"
+code=${PIPESTATUS[0]}
 set -e
 
 # On the runner, the Gradle and Kotlin daemons leave their memory to the emulator.
@@ -49,7 +49,13 @@ case "$code" in
     set_output apk "$dir/app/app-capture.apk"
     ;;
   2)
-    echo "::warning title=Invarn replay::The app was not built for capture (the reason is in the log above), so nothing was replayed."
+    if grep -q '^refused: platform:' "$dir/build.log"; then
+      echo "This is an iOS project. This action replays Android apps only, so nothing ran."
+      exit 0
+    fi
+    reason="$(grep -m1 '^refused: ' "$dir/build.log" | sed 's/^refused: //' || true)"
+    echo "::error title=Invarn replay::The app was not built for capture: ${reason:-the reason is in the log above}"
+    exit 2
     ;;
   *)
     echo "::error title=Invarn replay::The app's build failed (exit code $code)."
