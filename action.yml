@@ -1,0 +1,93 @@
+name: Invarn replay
+description: Replays the flows Invarn selects for a pull request on an Android emulator, and reports them on the "Invarn replay" check.
+author: Invarn
+branding:
+  icon: play-circle
+  color: gray-dark
+
+inputs:
+  project:
+    description: The Invarn project, written as the GitHub repository's owner/name.
+    required: true
+  token:
+    description: An Invarn team token. Pass it from a repository secret, for example secrets.INVARN_TOKEN.
+    required: true
+  cli-version:
+    description: The version of the Invarn CLI (@invarn/cli) to run.
+    required: false
+    default: 0.9.468
+  module:
+    description: The app's Gradle module. Default, :app or the one the Gradle settings name.
+    required: false
+    default: ''
+  variant:
+    description: The build variant. Default, the project's capture variant set in Invarn.
+    required: false
+    default: ''
+  dir:
+    description: The Gradle build's directory, when it is not the repository root.
+    required: false
+    default: ''
+  java-version:
+    description: The Java version the app's Gradle build runs on.
+    required: false
+    default: '17'
+
+outputs:
+  replay:
+    description: true when the pull request had flows to replay on Android.
+    value: ${{ steps.plan.outputs.replay }}
+  result:
+    description: passed, failed or neutral when flows were replayed; empty otherwise.
+    value: ${{ steps.replay.outputs.result }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+
+    - id: plan
+      name: Ask Invarn what this pull request replays
+      shell: bash
+      env:
+        INVARN_TOKEN: ${{ inputs.token }}
+        INVARN_PROJECT: ${{ inputs.project }}
+        INVARN_CLI_VERSION: ${{ inputs.cli-version }}
+      run: '"$GITHUB_ACTION_PATH/scripts/plan.sh"'
+
+    - if: steps.plan.outputs.replay == 'true'
+      uses: actions/setup-java@v4
+      with:
+        distribution: zulu
+        java-version: ${{ inputs.java-version }}
+
+    - id: build
+      if: steps.plan.outputs.replay == 'true'
+      name: Build the app for capture
+      shell: bash
+      env:
+        INVARN_TOKEN: ${{ inputs.token }}
+        INVARN_PROJECT: ${{ inputs.project }}
+        INVARN_CLI_VERSION: ${{ inputs.cli-version }}
+        INVARN_MODULE: ${{ inputs.module }}
+        INVARN_VARIANT: ${{ inputs.variant }}
+        INVARN_DIR: ${{ inputs.dir }}
+      run: '"$GITHUB_ACTION_PATH/scripts/build.sh"'
+
+    - if: steps.build.outputs.apk != ''
+      name: Boot an Android emulator
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/scripts/boot-emulator.sh"'
+
+    - id: replay
+      if: steps.build.outputs.apk != ''
+      name: Replay the pull request's flows
+      shell: bash
+      env:
+        INVARN_TOKEN: ${{ inputs.token }}
+        INVARN_PROJECT: ${{ inputs.project }}
+        INVARN_CLI_VERSION: ${{ inputs.cli-version }}
+        INVARN_APK: ${{ steps.build.outputs.apk }}
+      run: '"$GITHUB_ACTION_PATH/scripts/replay.sh"'
