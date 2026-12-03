@@ -79,7 +79,7 @@ test('replay: any other CLI exit fails the step with that code', () => {
 test('plan: no token (a fork) -> replay=false, green, the CLI never runs', () => {
   const r = run('plan.sh', { env: { INVARN_TOKEN: '' } });
   assert.equal(r.code, 0);
-  assert.match(r.outputs, /^replay=false$/m);
+  assert.equal(r.outputs, 'replay=false\nbuild=false\n');
   assert.equal(r.calls.length, 0);
   assert.match(r.stdout, /No Invarn token/);
 });
@@ -93,7 +93,7 @@ test('plan: a project that is not owner/name fails the step', () => {
 test('plan: flows to replay -> replay=true; the CLI does not write the job outputs itself', () => {
   const r = run('plan.sh', { answers: [{ out: flows({ name: 'login', group: 'main gate', suite: 'main gate · Smoke', platform: 'android' }), code: 0 }] });
   assert.equal(r.code, 0);
-  assert.equal(r.outputs, 'replay=true\n');
+  assert.equal(r.outputs, 'replay=true\nbuild=true\n');
   assert.deepEqual(r.calls[0].slice(0, 9), ['-y', '@invarn/cli@1.2.3', 'capture', 'replay', '--pull-request', '--plan-only', '--project', 'acme/login', '--json']);
   assert.ok(r.calls[0].includes('GITHUB_OUTPUT='), 'the CLI gets no output file');
   assert.match(r.stdout, /pull request #12: 1 flow to replay \(main gate · Smoke: 1\)/);
@@ -103,7 +103,7 @@ test('plan: flows to replay -> replay=true; the CLI does not write the job outpu
 test('plan: nothing to replay -> replay=false, green', () => {
   const r = run('plan.sh', { answers: [{ out: planJson({ replay: false, pull_request: 12, reason: 'nothing_to_replay', detail: 'no suite runs on pull requests into main', check_posted: true }), code: 0 }] });
   assert.equal(r.code, 0);
-  assert.equal(r.outputs, 'replay=false\n');
+  assert.equal(r.outputs, 'replay=false\nbuild=false\n');
   assert.match(r.stdout, /pull request #12: no suite runs on pull requests into main/);
   assert.match(r.stdout, /"Invarn replay" check: Nothing to replay on this pull request \(neutral\)/);
 });
@@ -111,7 +111,7 @@ test('plan: nothing to replay -> replay=false, green', () => {
 test('plan: refused (exit 2, an unknown project) -> the step fails with the reason', () => {
   const r = run('plan.sh', { answers: [{ out: planJson({ status: 'refused', reason: 'project_unknown', detail: 'no project acme/login' }), code: 2 }] });
   assert.equal(r.code, 1);
-  assert.equal(r.outputs, 'replay=false\n');
+  assert.equal(r.outputs, 'replay=false\nbuild=false\n');
   assert.match(r.stdout, /::error title=Invarn replay::Invarn refused to plan a replay for this pull request: project_unknown: no project acme\/login/);
 });
 
@@ -125,7 +125,7 @@ test('plan: a token Invarn refuses -> the step fails, the token never printed', 
 test('plan: an answer that cannot be read -> the step fails', () => {
   const r = run('plan.sh', { answers: [{ out: 'not json\n', code: 0 }] });
   assert.equal(r.code, 1);
-  assert.equal(r.outputs, 'replay=false\n');
+  assert.equal(r.outputs, 'replay=false\nbuild=false\n');
   assert.match(r.stdout, /::error title=Invarn replay::Invarn's answer could not be read/);
 });
 
@@ -143,7 +143,7 @@ test('plan: only iOS flows -> replay=false, one plain line, Invarn asked again f
     ],
   });
   assert.equal(r.code, 0);
-  assert.equal(r.outputs, 'replay=false\n');
+  assert.equal(r.outputs, 'replay=false\nbuild=false\n');
   assert.match(r.stdout, /its 2 flows were recorded on iOS\. This action replays Android apps only, so nothing ran\./);
   assert.equal(r.calls.length, 2);
   assert.ok(r.calls[1].includes('--platform') && r.calls[1].includes('ios'));
@@ -285,6 +285,223 @@ test('emulator download: no Android SDK -> start does nothing and stays green (t
   assert.equal(started.code, 0);
   assert.equal(started.stdout, '');
   assert.ok(!existsSync(join(s.work, 'emulator-download.pid')));
+});
+
+// --- warm runs and the Gradle cache
+
+test('plan: a warm run -> builds only: build=true, replay=false, Invarn is not asked for a plan', () => {
+  const r = run('plan.sh', { env: { INVARN_WARM: 'true' } });
+  assert.equal(r.code, 0);
+  assert.equal(r.outputs, 'replay=false\nbuild=true\n');
+  assert.equal(r.calls.length, 0);
+  assert.match(r.stdout, /Warm run: the app is built to fill the Gradle cache\. Invarn is not asked for a plan, and nothing is replayed\./);
+});
+
+test('plan: a warm run without the token -> nothing is built, green', () => {
+  const r = run('plan.sh', { env: { INVARN_WARM: 'true', INVARN_TOKEN: '' } });
+  assert.equal(r.code, 0);
+  assert.equal(r.outputs, 'replay=false\nbuild=false\n');
+  assert.equal(r.calls.length, 0);
+});
+
+/** A checkout with Gradle build files; `files` maps a path to its text. */
+function checkout(files) {
+  const dir = mkdtempSync(join(tmpdir(), 'invarn-replay-checkout-'));
+  for (const [path, text] of Object.entries(files)) {
+    spawnSync('mkdir', ['-p', dirname(join(dir, path))]);
+    writeFileSync(join(dir, path), text);
+  }
+  return dir;
+}
+
+const gradleProject = {
+  'settings.gradle.kts': 'include(":app")\n',
+  'build.gradle.kts': 'plugins {}\n',
+  'app/build.gradle.kts': 'android {}\n',
+  'gradle/libs.versions.toml': '[versions]\nagp = "8.5.0"\n',
+  'gradle/wrapper/gradle-wrapper.properties': 'distributionUrl=gradle-8.9-bin.zip\n',
+};
+
+/** Runs gradle-cache.sh in `cwd`; returns the step's outputs as an object (multi-line ones as their text). */
+function cacheStep(cwd, env = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'invarn-replay-cache-'));
+  const output = join(dir, 'github_output');
+  writeFileSync(output, '');
+  const r = spawnSync('bash', [join(scripts, 'gradle-cache.sh')], {
+    cwd,
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, HOME: '/home/runner', RUNNER_OS: 'Linux', INVARN_CLI_VERSION: '1.2.3', GITHUB_OUTPUT: output, ...env },
+  });
+  const outputs = {};
+  const lines = readFileSync(output, 'utf8').split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const many = lines[i].match(/^([\w-]+)<<(\S+)$/);
+    if (many) {
+      const end = lines.indexOf(many[2], i + 1);
+      outputs[many[1]] = lines.slice(i + 1, end).join('\n');
+      i = end;
+    } else if (lines[i].includes('=')) {
+      outputs[lines[i].slice(0, lines[i].indexOf('='))] = lines[i].slice(lines[i].indexOf('=') + 1);
+    }
+  }
+  return { code: r.status, stdout: r.stdout, stderr: r.stderr, outputs };
+}
+
+test('gradle cache: key = invarn-gradle-<os>-<cli version>-<hash of the build files>; the fallback stops at the CLI version', () => {
+  const r = cacheStep(checkout(gradleProject));
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.outputs.key, /^invarn-gradle-Linux-1\.2\.3-[0-9a-f]{64}$/);
+  assert.equal(r.outputs['restore-key'], 'invarn-gradle-Linux-1.2.3-');
+  assert.equal(r.outputs.save, 'false');
+  assert.match(r.stdout, /from 5 build files/);
+});
+
+test('gradle cache: the key changes with a build file, the catalogue, the wrapper and the CLI version, never with build output', () => {
+  const key = (files, env) => cacheStep(checkout(files), env).outputs.key;
+  const base = key(gradleProject);
+  assert.equal(key(gradleProject), base, 'the same files give the same key');
+  assert.notEqual(key({ ...gradleProject, 'app/build.gradle.kts': 'android { namespace = "x" }\n' }), base);
+  assert.notEqual(key({ ...gradleProject, 'gradle/libs.versions.toml': '[versions]\nagp = "8.6.0"\n' }), base);
+  assert.notEqual(key({ ...gradleProject, 'gradle/wrapper/gradle-wrapper.properties': 'distributionUrl=gradle-8.10-bin.zip\n' }), base);
+  assert.notEqual(key({ ...gradleProject, 'core/build.gradle': 'apply plugin: "x"\n' }), base, 'a Groovy build file counts too');
+  assert.notEqual(key(gradleProject, { INVARN_CLI_VERSION: '1.2.4' }), base);
+  assert.ok(key(gradleProject, { INVARN_CLI_VERSION: '1.2.4' }).startsWith('invarn-gradle-Linux-1.2.4-'));
+  assert.equal(key({ ...gradleProject, 'app/build/tmp/x.gradle': 'output', '.gradle/8.9/y.gradle.kts': 'state', 'app/src/Main.kt': 'code' }), base);
+});
+
+test('gradle cache: the dir input names the build directory', () => {
+  const root = checkout(Object.fromEntries(Object.entries(gradleProject).map(([p, t]) => [`android/${p}`, t])));
+  const inDir = cacheStep(root, { INVARN_DIR: 'android' });
+  assert.equal(inDir.outputs.key, cacheStep(checkout(gradleProject)).outputs.key);
+  const missing = cacheStep(root, { INVARN_DIR: 'nope' });
+  assert.equal(missing.code, 1);
+  assert.match(missing.stdout, /The dir input "nope" is not a folder/);
+});
+
+test('gradle cache: the Gradle home folders are cached (GRADLE_USER_HOME when set), never the build root', () => {
+  const at = (home) => [
+    `${home}/caches/modules-2`,
+    `!${home}/caches/modules-2/*.lock`,
+    `!${home}/caches/modules-2/gc.properties`,
+    `${home}/caches/transforms-*`,
+    `${home}/caches/jars-*`,
+    `${home}/caches/build-cache-1`,
+    `${home}/wrapper/dists`,
+  ].join('\n');
+  assert.equal(cacheStep(checkout(gradleProject)).outputs.path, at('/home/runner/.gradle'));
+  assert.equal(cacheStep(checkout(gradleProject), { GRADLE_USER_HOME: '/opt/gradle' }).outputs.path, at('/opt/gradle'));
+  assert.ok(!cacheStep(checkout(gradleProject)).outputs.path.includes('.invarn'));
+});
+
+test('gradle cache: a warm run on the default branch saves', () => {
+  const r = cacheStep(checkout(gradleProject), { INVARN_WARM: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'main', INVARN_DEFAULT_BRANCH: 'main' });
+  assert.equal(r.outputs.save, 'true');
+  assert.match(r.stdout, /Warm run on main: the Gradle cache is saved after the build/);
+});
+
+test('gradle cache: a warm run on another branch saves and says who sees it', () => {
+  const r = cacheStep(checkout(gradleProject), { INVARN_WARM: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'release', INVARN_DEFAULT_BRANCH: 'main' });
+  assert.equal(r.outputs.save, 'true');
+  assert.match(r.stdout, /::notice title=Invarn replay::Warm run on release, not on the default branch main: the Gradle cache it saves is used only by runs on release and pull requests into it\./);
+});
+
+test('gradle cache: never saved on a pull request, warm or not', () => {
+  for (const event of ['pull_request', 'pull_request_target']) {
+    const warm = cacheStep(checkout(gradleProject), { INVARN_WARM: 'true', GITHUB_EVENT_NAME: event, GITHUB_REF_NAME: '12/merge', INVARN_DEFAULT_BRANCH: 'main' });
+    assert.equal(warm.outputs.save, 'false');
+    assert.match(warm.stdout, /A warm run on a pull request does not save the Gradle cache/);
+    assert.equal(cacheStep(checkout(gradleProject), { GITHUB_EVENT_NAME: event }).outputs.save, 'false');
+  }
+});
+
+// --- action.yml: which steps run. The steps' `if:` conditions, evaluated for a run's inputs and step outputs.
+
+const actionYml = readFileSync(join(scripts, '..', 'action.yml'), 'utf8');
+
+/** The composite's steps as { name, id, if }. */
+function steps() {
+  const body = actionYml.slice(actionYml.indexOf('  steps:\n') + 9);
+  return body.split(/\n(?=    - )/).map((block) => {
+    const field = (k) => block.match(new RegExp(`^(?:    - |      )${k}: (.+)$`, 'm'))?.[1];
+    return { name: field('name') ?? field('uses'), id: field('id'), if: field('if') };
+  });
+}
+
+/** The names of the steps that run, given the inputs and the outputs each step would set when it runs. */
+function ran(inputs, outputs) {
+  const ctx = { inputs: { 'gradle-cache': 'false', warm: 'false', ...inputs }, steps: {} };
+  const names = [];
+  for (const step of steps()) {
+    let runs = true;
+    if (step.if) {
+      const js = step.if
+        .replace(/steps\.([\w-]+)\.outputs\.([\w-]+)/g, (_, s, o) => `(ctx.steps[${JSON.stringify(s)}]?.[${JSON.stringify(o)}] ?? '')`)
+        .replace(/inputs\.([\w-]+)/g, (_, i) => `ctx.inputs[${JSON.stringify(i)}]`)
+        .replace(/([!=])=/g, '$1==');
+      runs = new Function('ctx', `return (${js});`)(ctx);
+    }
+    if (!runs) continue;
+    names.push(step.name);
+    if (step.id) ctx.steps[step.id] = outputs[step.id] ?? {};
+  }
+  return names;
+}
+
+const replayRun = { plan: { replay: 'true', build: 'true' }, build: { apk: '/tmp/app-capture.apk' }, cache: { key: 'k', 'restore-key': 'p', path: 'x', save: 'false' }, restore: { 'cache-hit': 'false' } };
+const before = [
+  'actions/setup-node@v4',
+  'Ask Invarn what this pull request replays',
+  'Start downloading the Android emulator',
+  'actions/setup-java@v4',
+  'Build the app for capture',
+  'Boot an Android emulator',
+  "Replay the pull request's flows",
+];
+
+test('action: the Gradle cache off (the default) -> exactly the steps as before, no cache step', () => {
+  assert.deepEqual(ran({}, replayRun), before);
+  assert.deepEqual(ran({}, { plan: { replay: 'false', build: 'false' } }), ['actions/setup-node@v4', 'Ask Invarn what this pull request replays']);
+});
+
+test('action: gradle-cache on, pull request -> the cache is restored before the build, never saved', () => {
+  assert.deepEqual(ran({ 'gradle-cache': 'true' }, replayRun), [
+    'actions/setup-node@v4',
+    'Ask Invarn what this pull request replays',
+    'Start downloading the Android emulator',
+    'actions/setup-java@v4',
+    'Work out the Gradle cache',
+    'Restore the Gradle cache',
+    'Build the app for capture',
+    'Boot an Android emulator',
+    "Replay the pull request's flows",
+  ]);
+  assert.deepEqual(ran({ 'gradle-cache': 'true' }, { plan: { replay: 'false', build: 'false' } }), ['actions/setup-node@v4', 'Ask Invarn what this pull request replays'], 'nothing to replay: no cache work');
+});
+
+test('action: warm -> restore, build, save; no emulator, no replay', () => {
+  const warm = { plan: { replay: 'false', build: 'true' }, build: { apk: '/tmp/app-capture.apk' }, cache: { key: 'k', 'restore-key': 'p', path: 'x', save: 'true' }, restore: { 'cache-hit': 'false' } };
+  assert.deepEqual(ran({ warm: 'true' }, warm), [
+    'actions/setup-node@v4',
+    'Ask Invarn what this pull request replays',
+    'actions/setup-java@v4',
+    'Work out the Gradle cache',
+    'Restore the Gradle cache',
+    'Build the app for capture',
+    'Save the Gradle cache',
+  ]);
+  const hit = { ...warm, restore: { 'cache-hit': 'true' } };
+  assert.ok(ran({ warm: 'true' }, hit).includes('The Gradle cache is already saved'));
+  assert.ok(!ran({ warm: 'true' }, hit).includes('Save the Gradle cache'));
+  const onPr = { ...warm, cache: { ...warm.cache, save: 'false' } };
+  assert.ok(!ran({ warm: 'true' }, onPr).some((n) => /Save|already saved/.test(n)), 'a warm run on a pull request saves nothing');
+  const notBuilt = { ...warm, build: {} };
+  assert.ok(!ran({ warm: 'true' }, notBuilt).includes('Save the Gradle cache'), 'nothing built: nothing saved');
+});
+
+test('action: the cache steps use explicit restore and save, not a post-job save', () => {
+  assert.match(actionYml, /uses: actions\/cache\/restore@v\d+/);
+  assert.match(actionYml, /uses: actions\/cache\/save@v\d+/);
+  assert.doesNotMatch(actionYml, /uses: actions\/cache@/);
 });
 
 // --- readPlan, the pure part

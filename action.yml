@@ -32,6 +32,14 @@ inputs:
     description: The Java version the app's Gradle build runs on.
     required: false
     default: '17'
+  gradle-cache:
+    description: "true: restores the Gradle cache that a warm run saved before the app is built, so pull requests build faster. Off by default: the action then keeps no cache. The cache shares the repository's 10 GB cache space."
+    required: false
+    default: 'false'
+  warm:
+    description: "true: a warm run, for a workflow on pushes to the default branch. It only builds the app and saves the Gradle cache for pull requests to restore; it asks for no plan and replays nothing. A warm run also restores the cache first, so it turns gradle-cache on."
+    required: false
+    default: 'false'
 
 outputs:
   replay:
@@ -55,6 +63,7 @@ runs:
         INVARN_TOKEN: ${{ inputs.token }}
         INVARN_PROJECT: ${{ inputs.project }}
         INVARN_CLI_VERSION: ${{ inputs.cli-version }}
+        INVARN_WARM: ${{ inputs.warm }}
       run: '"$GITHUB_ACTION_PATH/scripts/plan.sh"'
 
     - if: steps.plan.outputs.replay == 'true'
@@ -62,14 +71,34 @@ runs:
       shell: bash
       run: '"$GITHUB_ACTION_PATH/scripts/emulator-download.sh" start'
 
-    - if: steps.plan.outputs.replay == 'true'
+    - if: steps.plan.outputs.build == 'true'
       uses: actions/setup-java@v4
       with:
         distribution: zulu
         java-version: ${{ inputs.java-version }}
 
+    - id: cache
+      if: steps.plan.outputs.build == 'true' && (inputs.gradle-cache == 'true' || inputs.warm == 'true')
+      name: Work out the Gradle cache
+      shell: bash
+      env:
+        INVARN_CLI_VERSION: ${{ inputs.cli-version }}
+        INVARN_DIR: ${{ inputs.dir }}
+        INVARN_WARM: ${{ inputs.warm }}
+        INVARN_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: '"$GITHUB_ACTION_PATH/scripts/gradle-cache.sh"'
+
+    - id: restore
+      if: steps.cache.outputs.key != ''
+      name: Restore the Gradle cache
+      uses: actions/cache/restore@v6
+      with:
+        key: ${{ steps.cache.outputs.key }}
+        restore-keys: ${{ steps.cache.outputs.restore-key }}
+        path: ${{ steps.cache.outputs.path }}
+
     - id: build
-      if: steps.plan.outputs.replay == 'true'
+      if: steps.plan.outputs.build == 'true'
       name: Build the app for capture
       shell: bash
       env:
@@ -81,13 +110,25 @@ runs:
         INVARN_DIR: ${{ inputs.dir }}
       run: '"$GITHUB_ACTION_PATH/scripts/build.sh"'
 
-    - if: steps.build.outputs.apk != ''
+    - if: steps.cache.outputs.save == 'true' && steps.build.outputs.apk != '' && steps.restore.outputs.cache-hit != 'true'
+      name: Save the Gradle cache
+      uses: actions/cache/save@v6
+      with:
+        key: ${{ steps.cache.outputs.key }}
+        path: ${{ steps.cache.outputs.path }}
+
+    - if: steps.cache.outputs.save == 'true' && steps.build.outputs.apk != '' && steps.restore.outputs.cache-hit == 'true'
+      name: The Gradle cache is already saved
+      shell: bash
+      run: echo "A Gradle cache with this key is already saved (build files and CLI version unchanged), so nothing new was saved."
+
+    - if: steps.plan.outputs.replay == 'true' && steps.build.outputs.apk != ''
       name: Boot an Android emulator
       shell: bash
       run: '"$GITHUB_ACTION_PATH/scripts/boot-emulator.sh"'
 
     - id: replay
-      if: steps.build.outputs.apk != ''
+      if: steps.plan.outputs.replay == 'true' && steps.build.outputs.apk != ''
       name: Replay the pull request's flows
       shell: bash
       env:
