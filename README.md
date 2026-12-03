@@ -87,9 +87,19 @@ on, and it takes two changes:
              warm: true
    ```
 
-   Use the same `module`, `variant`, `dir`, `java-version` and `cli-version` as in the pull request workflow, and
-   replace `main` with your default branch. A warm run on another branch saves a cache that only that branch and pull
-   requests into it can use; its log says so.
+   Use the same `module`, `variant`, `dir` and `java-version` as in the pull request workflow, and replace `main` with
+   your default branch. A warm run on another branch saves a cache that only that branch and pull requests into it can
+   use; its log says so.
+
+**Both workflows must run the same `cli-version`.** A cache is kept per CLI version and per hash of your Gradle build
+files, because an app built by another CLI version is built differently. If the pull request workflow sets
+`cli-version: 0.9.474` and the warm workflow sets a different one, or sets none and so runs the action's default,
+pull requests never find the cache and build from scratch every time. The simplest way is to leave `cli-version` unset
+in both, as in the examples above: both then run the action's default and move to a new version together. If you set
+it, set the same value in both.
+
+A pull request that finds no cache for its CLI version says so with a warning on the run, after the build. A warm run
+says which CLI version it saved the cache for.
 
 What it costs:
 
