@@ -413,15 +413,13 @@ test('gradle cache: a warm run that saves names the CLI version pull requests mu
   }
 });
 
-test('gradle cache miss: a warning names the CLI version, says the app was built from scratch and what to check', () => {
+test('gradle cache miss: a warning names the CLI version, says the app was built from scratch and names the causes', () => {
   const r = spawnSync('bash', [join(scripts, 'gradle-cache-miss.sh')], { encoding: 'utf8', env: { PATH: process.env.PATH, INVARN_CLI_VERSION: '0.9.474' } });
   assert.equal(r.status, 0, r.stderr);
   const lines = r.stdout.trim().split('\n');
   assert.equal(lines.length, 1, 'one annotation');
-  assert.match(lines[0], /^::warning title=Invarn replay: no Gradle cache::No Gradle cache was found for Invarn CLI 0\.9\.474 and these build files, so the app was built from scratch/);
-  assert.match(lines[0], /saved by a warm run \(warm: true\) on pushes to the default branch/);
-  assert.match(lines[0], /a warm workflow exists, that it has run since the build files last changed/);
-  assert.match(lines[0], /the same cli-version as this workflow, 0\.9\.474 \(or that both leave cli-version unset, to use the action's default\)/);
+  assert.equal(lines[0], "::warning title=Invarn replay: no Gradle cache::No Gradle cache was found for Invarn CLI 0.9.474, so the app was built from scratch, which takes several minutes longer. The cache is saved by a warm run (warm: true) on pushes to the default branch. This happens when: the warm workflow runs a different cli-version, or sets none while this workflow sets one (use the same cli-version in both, or leave it unset in both); no warm run has finished yet with CLI 0.9.474, for example just after a version change or the first set-up (a push to the default branch fixes it); or GitHub removed the cache because it was not used for 7 days.");
+  assert.doesNotMatch(lines[0], /build files/, 'changed build files never cause a miss: the fallback restores the last cache of the version');
   assert.doesNotMatch(lines[0], /fake|video|human/i);
 });
 

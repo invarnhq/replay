@@ -98,8 +98,10 @@ pull requests never find the cache and build from scratch every time. The simple
 in both, as in the examples above: both then run the action's default and move to a new version together. If you set
 it, set the same value in both.
 
-A pull request that finds no cache for its CLI version says so with a warning on the run, after the build. A warm run
-says which CLI version it saved the cache for.
+A pull request that finds no cache at all for its CLI version says so with a warning on the run, after the build: the
+warm workflow runs another `cli-version`, no warm run has finished yet with this one (a push to the default branch
+fixes it), or GitHub removed the cache after 7 days unused. Changed build files alone never cause it: a pull request
+then starts from the last cache of the same CLI version. A warm run says which CLI version it saved the cache for.
 
 What it costs:
 
