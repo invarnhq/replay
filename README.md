@@ -7,7 +7,7 @@ On each pull request it:
 
 1. Asks Invarn which flows this pull request replays: the suites set to run on pull requests into its target branch,
    plus anything picked for the pull request in Invarn. When there is nothing to replay, it stops there.
-2. Builds your app for capture.
+2. Builds your app for capture. The Android emulator downloads in the background meanwhile.
 3. Boots an Android emulator on the runner.
 4. Replays the flows and reports the result on the pull request as the **Invarn replay** check.
 
