@@ -42,7 +42,7 @@ Replace `acme/login` with your repository's `owner/name`.
 |---|---|---|---|
 | `project` | yes | | The Invarn project, written as the GitHub repository's `owner/name`. |
 | `token` | yes | | An Invarn team token. Pass it from a secret: `${{ secrets.INVARN_TOKEN }}`. |
-| `cli-version` | no | `0.9.468` | The version of the Invarn CLI (`@invarn/cli`) to run. |
+| `cli-version` | no | `0.9.471` | The version of the Invarn CLI (`@invarn/cli`) to run. |
 | `module` | no | `:app`, or the one the Gradle settings name | The app's Gradle module. |
 | `variant` | no | The project's capture variant, set in Invarn | The build variant to build. It must be debuggable. |
 | `dir` | no | The repository root | The Gradle build's directory, when it is not the repository root. |

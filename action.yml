@@ -15,7 +15,7 @@ inputs:
   cli-version:
     description: The version of the Invarn CLI (@invarn/cli) to run.
     required: false
-    default: 0.9.468
+    default: 0.9.471
   module:
     description: The app's Gradle module. Default, :app or the one the Gradle settings name.
     required: false
