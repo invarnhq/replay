@@ -47,6 +47,59 @@ Replace `acme/login` with your repository's `owner/name`.
 | `variant` | no | The project's capture variant, set in Invarn | The build variant to build. It must be debuggable. |
 | `dir` | no | The repository root | The Gradle build's directory, when it is not the repository root. |
 | `java-version` | no | `17` | The Java version your Gradle build runs on. |
+| `gradle-cache` | no | `false` | `true` restores the Gradle cache a warm run saved, before the app is built. See [Faster builds](#faster-builds-optional). |
+| `warm` | no | `false` | `true` makes a warm run: it builds the app and saves the Gradle cache, and replays nothing. It turns `gradle-cache` on. |
+
+## Faster builds (optional)
+
+Building the app is the longest part of a run. You can keep a Gradle cache, so pull requests start from the
+dependencies and build outputs of your default branch instead of building from scratch. It is off unless you turn it
+on, and it takes two changes:
+
+1. Add `gradle-cache: true` to the pull request workflow above. Pull requests then restore the cache before they build.
+   They never save it.
+
+   ```yaml
+         - uses: invarnhq/replay@v1
+           with:
+             project: acme/login
+             token: ${{ secrets.INVARN_TOKEN }}
+             gradle-cache: true
+   ```
+
+2. Add a warm workflow, `.github/workflows/invarn-warm.yml`, that runs on pushes to your default branch. It builds the
+   app and saves the cache; it replays nothing.
+
+   ```yaml
+   name: Invarn warm
+   on:
+     push:
+       branches: [main]
+   jobs:
+     warm:
+       runs-on: ubuntu-latest
+       steps:
+         - uses: actions/checkout@v4
+         - uses: invarnhq/replay@v1
+           with:
+             project: acme/login
+             token: ${{ secrets.INVARN_TOKEN }}
+             warm: true
+   ```
+
+   Use the same `module`, `variant`, `dir`, `java-version` and `cli-version` as in the pull request workflow, and
+   replace `main` with your default branch. A warm run on another branch saves a cache that only that branch and pull
+   requests into it can use; its log says so.
+
+What it costs:
+
+- Each saved cache is about 1.3 to 2 GB, and counts against your repository's 10 GB of GitHub Actions cache, shared
+  with any other caches your workflows keep. GitHub removes the oldest caches when the 10 GB is full.
+- Each warm run takes as long as a build. A new cache is saved only when your Gradle build files or the CLI version
+  changed; otherwise the warm run says the cache is already saved.
+- GitHub removes a cache nobody used for 7 days. If the warm workflow stops running and pull requests are quiet for a
+  week, the next pull request builds from scratch again.
+- A new `cli-version` starts a new cache: the warm workflow saves it on its next run.
 
 ## Outputs
 

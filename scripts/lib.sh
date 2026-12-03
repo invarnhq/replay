@@ -19,3 +19,13 @@ work_dir() {
   mkdir -p "$dir"
   printf '%s\n' "$dir"
 }
+
+# A step output of several lines (name, then the lines on stdin), when the step has an output file.
+set_output_lines() {
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    local eof="INVARN_EOF_$RANDOM$RANDOM"
+    { printf '%s<<%s\n' "$1" "$eof"; cat; printf '%s\n' "$eof"; } >> "$GITHUB_OUTPUT"
+  else
+    cat > /dev/null
+  fi
+}
