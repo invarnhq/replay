@@ -74,5 +74,8 @@ if [ "${INVARN_WARM:-false}" = true ]; then
       fi
       ;;
   esac
+  if [ "$save" = true ]; then
+    echo "This Gradle cache is saved for Invarn CLI ${INVARN_CLI_VERSION}: pull request workflows use it only when they run the same cli-version (or when both workflows leave cli-version unset)."
+  fi
 fi
 set_output save "$save"

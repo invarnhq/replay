@@ -405,6 +405,31 @@ test('gradle cache: a warm run on another branch saves and says who sees it', ()
   assert.match(r.stdout, /::notice title=Invarn replay::Warm run on release, not on the default branch main: the Gradle cache it saves is used only by runs on release and pull requests into it\./);
 });
 
+test('gradle cache: a warm run that saves names the CLI version pull requests must match', () => {
+  const r = cacheStep(checkout(gradleProject), { INVARN_WARM: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'main', INVARN_DEFAULT_BRANCH: 'main' });
+  assert.match(r.stdout, /This Gradle cache is saved for Invarn CLI 1\.2\.3: pull request workflows use it only when they run the same cli-version \(or when both workflows leave cli-version unset\)\./);
+  for (const env of [{ GITHUB_EVENT_NAME: 'pull_request' }, { INVARN_WARM: 'true', GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF_NAME: '12/merge' }]) {
+    assert.doesNotMatch(cacheStep(checkout(gradleProject), env).stdout, /is saved for Invarn CLI/, 'only a run that saves says it');
+  }
+});
+
+test('gradle cache miss: a warning names the CLI version, says the app was built from scratch and what to check', () => {
+  const r = spawnSync('bash', [join(scripts, 'gradle-cache-miss.sh')], { encoding: 'utf8', env: { PATH: process.env.PATH, INVARN_CLI_VERSION: '0.9.474' } });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = r.stdout.trim().split('\n');
+  assert.equal(lines.length, 1, 'one annotation');
+  assert.match(lines[0], /^::warning title=Invarn replay: no Gradle cache::No Gradle cache was found for Invarn CLI 0\.9\.474 and these build files, so the app was built from scratch/);
+  assert.match(lines[0], /saved by a warm run \(warm: true\) on pushes to the default branch/);
+  assert.match(lines[0], /a warm workflow exists, that it has run since the build files last changed/);
+  assert.match(lines[0], /the same cli-version as this workflow, 0\.9\.474 \(or that both leave cli-version unset, to use the action's default\)/);
+  assert.doesNotMatch(lines[0], /fake|video|human/i);
+});
+
+test('gradle cache miss: no CLI version -> the step fails', () => {
+  const r = spawnSync('bash', [join(scripts, 'gradle-cache-miss.sh')], { encoding: 'utf8', env: { PATH: process.env.PATH, INVARN_CLI_VERSION: '' } });
+  assert.notEqual(r.status, 0);
+});
+
 test('gradle cache: never saved on a pull request, warm or not', () => {
   for (const event of ['pull_request', 'pull_request_target']) {
     const warm = cacheStep(checkout(gradleProject), { INVARN_WARM: 'true', GITHUB_EVENT_NAME: event, GITHUB_REF_NAME: '12/merge', INVARN_DEFAULT_BRANCH: 'main' });
@@ -447,7 +472,7 @@ function ran(inputs, outputs) {
   return names;
 }
 
-const replayRun = { plan: { replay: 'true', build: 'true' }, build: { apk: '/tmp/app-capture.apk' }, cache: { key: 'k', 'restore-key': 'p', path: 'x', save: 'false' }, restore: { 'cache-hit': 'false' } };
+const replayRun = { plan: { replay: 'true', build: 'true' }, build: { apk: '/tmp/app-capture.apk' }, cache: { key: 'k', 'restore-key': 'p', path: 'x', save: 'false' }, restore: { 'cache-hit': 'true', 'cache-matched-key': 'k' } };
 const before = [
   'actions/setup-node@v4',
   'Ask Invarn what this pull request replays',
@@ -476,6 +501,36 @@ test('action: gradle-cache on, pull request -> the cache is restored before the 
     "Replay the pull request's flows",
   ]);
   assert.deepEqual(ran({ 'gradle-cache': 'true' }, { plan: { replay: 'false', build: 'false' } }), ['actions/setup-node@v4', 'Ask Invarn what this pull request replays'], 'nothing to replay: no cache work');
+});
+
+test('action: gradle-cache on, pull request, nothing restored -> after the build, a step says no Gradle cache was found', () => {
+  const miss = { ...replayRun, restore: { 'cache-hit': '', 'cache-matched-key': '' } };
+  assert.deepEqual(ran({ 'gradle-cache': 'true' }, miss), [
+    'actions/setup-node@v4',
+    'Ask Invarn what this pull request replays',
+    'Start downloading the Android emulator',
+    'actions/setup-java@v4',
+    'Work out the Gradle cache',
+    'Restore the Gradle cache',
+    'Build the app for capture',
+    'Say that no Gradle cache was found',
+    'Boot an Android emulator',
+    "Replay the pull request's flows",
+  ]);
+  assert.ok(ran({ 'gradle-cache': 'true' }, { ...miss, restore: { 'cache-hit': 'false' } }).includes('Say that no Gradle cache was found'), 'cache-hit false and no matched key is a miss too');
+  const said = (inputs, outputs) => ran(inputs, outputs).includes('Say that no Gradle cache was found');
+  assert.ok(!said({ 'gradle-cache': 'true' }, replayRun), 'an exact hit says nothing');
+  assert.ok(!said({ 'gradle-cache': 'true' }, { ...replayRun, restore: { 'cache-hit': 'false', 'cache-matched-key': 'p-older' } }), 'a cache of the same CLI version for older build files says nothing');
+  assert.ok(!said({ 'gradle-cache': 'true' }, { ...miss, build: {} }), 'nothing built: nothing said');
+  assert.ok(!said({}, miss), 'the cache off: nothing said');
+  assert.ok(!said({ warm: 'true' }, { ...miss, plan: { replay: 'false', build: 'true' }, cache: { ...miss.cache, save: 'true' } }), 'a warm run saves the cache, it does not warn of a miss');
+});
+
+test('action: the no-cache step runs the script with the workflow\'s cli-version', () => {
+  const block = actionYml.split(/\n(?=    - )/).find((b) => b.includes('name: Say that no Gradle cache was found'));
+  assert.match(block, /INVARN_CLI_VERSION: \$\{\{ inputs\.cli-version \}\}/);
+  assert.match(block, /scripts\/gradle-cache-miss\.sh/);
+  assert.ok(existsSync(join(scripts, 'gradle-cache-miss.sh')));
 });
 
 test('action: warm -> restore, build, save; no emulator, no replay', () => {

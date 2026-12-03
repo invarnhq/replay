@@ -110,6 +110,13 @@ runs:
         INVARN_DIR: ${{ inputs.dir }}
       run: '"$GITHUB_ACTION_PATH/scripts/build.sh"'
 
+    - if: steps.cache.outputs.key != '' && steps.build.outputs.apk != '' && inputs.warm != 'true' && steps.restore.outputs.cache-hit != 'true' && steps.restore.outputs.cache-matched-key == ''
+      name: Say that no Gradle cache was found
+      shell: bash
+      env:
+        INVARN_CLI_VERSION: ${{ inputs.cli-version }}
+      run: '"$GITHUB_ACTION_PATH/scripts/gradle-cache-miss.sh"'
+
     - if: steps.cache.outputs.save == 'true' && steps.build.outputs.apk != '' && steps.restore.outputs.cache-hit != 'true'
       name: Save the Gradle cache
       uses: actions/cache/save@v6
