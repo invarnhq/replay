@@ -58,6 +58,11 @@ runs:
       run: '"$GITHUB_ACTION_PATH/scripts/plan.sh"'
 
     - if: steps.plan.outputs.replay == 'true'
+      name: Start downloading the Android emulator
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/scripts/emulator-download.sh" start'
+
+    - if: steps.plan.outputs.replay == 'true'
       uses: actions/setup-java@v4
       with:
         distribution: zulu

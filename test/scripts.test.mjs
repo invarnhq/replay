@@ -192,6 +192,101 @@ test('build: refused as an iOS project (exit 2, platform) -> green, one plain li
   assert.match(r.stdout, /This is an iOS project\. This action replays Android apps only, so nothing ran\./);
 });
 
+// --- emulator-download.sh: the download runs in the background while the app builds; the boot step waits for it
+
+/** A stand-in Android SDK whose sdkmanager logs its arguments, sleeps `sleep` seconds, prints `out` and exits `code`. */
+function sdk({ sleep = 0, out = '', code = 0 } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'invarn-replay-sdk-'));
+  const bin = join(dir, 'sdk', 'cmdline-tools', 'latest', 'bin');
+  spawnSync('mkdir', ['-p', bin]);
+  writeFileSync(join(dir, 'out'), out);
+  writeFileSync(join(bin, 'sdkmanager'), `#!/usr/bin/env bash
+printf '%s\\n' "$@" > "${dir}/args"
+echo "SDKMANAGER_OPTS=$SDKMANAGER_OPTS" >> "${dir}/args"
+sleep ${sleep}
+cat "${dir}/out"
+exit ${code}
+`);
+  chmodSync(join(bin, 'sdkmanager'), 0o755);
+  const env = { PATH: process.env.PATH, HOME: dir, ANDROID_HOME: join(dir, 'sdk'), RUNNER_TEMP: join(dir, 'runner') };
+  const step = (arg, more = {}) => {
+    const t = Date.now();
+    const r = spawnSync('bash', [join(scripts, 'emulator-download.sh'), arg], { encoding: 'utf8', env: { ...env, ...more } });
+    return { code: r.status, stdout: r.stdout, stderr: r.stderr, ms: Date.now() - t };
+  };
+  const args = () => (existsSync(join(dir, 'args')) ? readFileSync(join(dir, 'args'), 'utf8').split('\n') : null);
+  return { dir, step, args, work: join(dir, 'runner', 'invarn-replay') };
+}
+
+test('emulator download: start returns at once; wait blocks until the download is done, then the boot goes on', () => {
+  const s = sdk({ sleep: 2, out: '[=======================================] 100% Unzipping...\n' });
+  const started = s.step('start');
+  assert.equal(started.code, 0);
+  assert.ok(started.ms < 1500, `start returned after ${started.ms} ms`);
+  assert.match(started.stdout, /Downloading the Android emulator in the background/);
+  assert.ok(!existsSync(join(s.work, 'emulator-download.status')), 'still downloading');
+  const waited = s.step('wait');
+  assert.equal(waited.code, 0, waited.stdout);
+  assert.ok(waited.ms >= 1000, `wait returned after ${waited.ms} ms, before the download finished`);
+  assert.match(waited.stdout, /Waiting for the Android emulator download to finish/);
+  assert.match(waited.stdout, /The Android emulator is downloaded\./);
+  assert.equal(readFileSync(join(s.work, 'emulator-download.status'), 'utf8'), '0\n');
+  assert.deepEqual(s.args().slice(0, 5), ['--install', 'system-images;android-34;google_apis;x86_64', 'emulator', 'platform-tools', 'SDKMANAGER_OPTS=-Xmx512m']);
+});
+
+test('emulator download: already done -> wait returns at once', () => {
+  const s = sdk();
+  s.step('start');
+  for (let i = 0; i < 50 && !existsSync(join(s.work, 'emulator-download.status')); i++) spawnSync('sleep', ['0.1']);
+  const waited = s.step('wait');
+  assert.equal(waited.code, 0);
+  assert.ok(!/Waiting for/.test(waited.stdout));
+  assert.match(waited.stdout, /The Android emulator is downloaded\./);
+});
+
+test('emulator download: a failed download fails the boot step with the download\'s own reason', () => {
+  const s = sdk({ sleep: 1, out: 'Loading package information...\nError: Failed to find package \'system-images;android-34;google_apis;x86_64\'\n', code: 1 });
+  assert.equal(s.step('start').code, 0);
+  const waited = s.step('wait');
+  assert.equal(waited.code, 1);
+  assert.match(waited.stdout, /::error title=Invarn replay::The Android emulator could not be downloaded: Error: Failed to find package 'system-images;android-34;google_apis;x86_64' \(sdkmanager exit code 1\)/);
+  assert.match(waited.stdout, /The download's last lines:\nLoading package information/);
+});
+
+test('emulator download: no line starting with Error -> the last warning is the reason', () => {
+  const s = sdk({ out: 'Warning: Failed to download package emulator\nInstall Failed\n', code: 1 });
+  const waited = s.step('wait');
+  assert.equal(waited.code, 1);
+  assert.match(waited.stdout, /could not be downloaded: Warning: Failed to download package emulator \(sdkmanager exit code 1\)/);
+});
+
+test('emulator download: never started -> wait downloads it there', () => {
+  const s = sdk();
+  const waited = s.step('wait');
+  assert.equal(waited.code, 0);
+  assert.match(waited.stdout, /^Downloading the Android emulator\.$/m);
+  assert.equal(s.args()[0], '--install');
+});
+
+test('emulator download: the download died without an exit code -> the boot step fails and says so', () => {
+  const s = sdk();
+  spawnSync('mkdir', ['-p', s.work]);
+  const gone = spawnSync('bash', ['-c', 'echo $$'], { encoding: 'utf8' }).stdout.trim();
+  writeFileSync(join(s.work, 'emulator-download.pid'), `${gone}\n`);
+  const waited = s.step('wait');
+  assert.equal(waited.code, 1);
+  assert.match(waited.stdout, /could not be downloaded: the download stopped without an exit code/);
+  assert.equal(s.args(), null);
+});
+
+test('emulator download: no Android SDK -> start does nothing and stays green (the boot step says why)', () => {
+  const s = sdk();
+  const started = s.step('start', { ANDROID_HOME: join(s.dir, 'none') });
+  assert.equal(started.code, 0);
+  assert.equal(started.stdout, '');
+  assert.ok(!existsSync(join(s.work, 'emulator-download.pid')));
+});
+
 // --- readPlan, the pure part
 
 test('readPlan: a line before the JSON is read past', () => {
